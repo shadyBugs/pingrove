@@ -559,7 +559,7 @@ input:focus-visible,
 .marker-declared {
   fill: #ffffff;
   stroke: var(--edge-declared);
-  stroke-width: 1.4;
+  stroke-width: 1.55;
   stroke-linejoin: round;
 }
 
@@ -1165,12 +1165,21 @@ input:focus-visible,
 }
 
 .cell-desc {
-  max-width: 240px;
+  display: -webkit-box;
+  max-width: 260px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
 
 .cell-mono {
+  display: -webkit-box;
+  max-width: 240px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--text-secondary);
@@ -1338,7 +1347,8 @@ input:focus-visible,
     grid-column: 1 / -1;
   }
 
-  .cell-desc {
+  .cell-desc,
+  .cell-mono {
     max-width: none;
   }
 }

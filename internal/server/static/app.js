@@ -17,6 +17,9 @@
   var MIN_VIEW_W = 760;
   var MIN_VIEW_H = 330;
   var MAX_COL_ROWS = 5;
+  var NARROW_BREAKPOINT = 768;
+  var NODE_TITLE_SVG_PX = 13;
+  var MIN_SCREEN_TITLE_PX = 12.2;
 
   var PROVIDER_META = {
     'native': { short: '本机', full: '本机进程 (native)' },
@@ -63,6 +66,9 @@
     layout: null,
     topologySig: '',
     camera: { zoom: 1, panX: 0, panY: 0 },
+    needsDefaultCamera: false,
+    userAdjustedCamera: false,
+    lastNarrowMode: false,
     refreshTimer: null
   };
 
@@ -238,10 +244,10 @@
       var svc = {
         id: id,
         name: cleanStr(item.name, 200) || id,
-        desc: cleanStr(item.desc, 600),
+        desc: cleanStr(item.desc, 1024),
         provider: provider,
-        path: cleanStr(item.path, 400),
-        listen: cleanStr(item.listen, 260),
+        path: cleanStr(item.path, 1024),
+        listen: cleanStr(item.listen, 512),
         check: check,
         status: status,
         lastSeen: cleanStr(item.lastSeen, 64) || null,
@@ -396,6 +402,25 @@
     }
 
     return left.concat(right);
+  }
+
+  function forwardCurveHitsNode(x1, y1, x2, y2, mid) {
+    if (x2 <= x1) return false;
+    var padY = 16;
+    var top = mid.y - padY;
+    var bot = mid.y + NODE_H + padY;
+    var left = mid.x - 6;
+    var right = mid.x + NODE_W + 6;
+    for (var sIdx = 0; sIdx <= 4; sIdx++) {
+      var sx = left + (right - left) * (sIdx / 4);
+      var t = Math.max(0, Math.min(1, (sx - x1) / (x2 - x1)));
+      var ease = t * t * (3 - 2 * t);
+      var cy = y1 + ease * (y2 - y1);
+      if (cy >= top && cy <= bot) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function layoutConnectedComponent(compServices, compEdges) {
@@ -577,8 +602,11 @@
     var rightExtra = 0;
     var topLane = 0;
     var bottomLane = 0;
+    var fwdTopLane = 0;
+    var fwdBottomLane = 0;
     var sameColLanes = new Map();
     var edgePlans = [];
+    var localNodes = Array.from(posMap.values());
 
     compEdges.forEach(function (e) {
       var uPos = posMap.get(e.from);
@@ -630,7 +658,67 @@
         return;
       }
 
-      edgePlans.push({ edge: e, kind: 'forward' });
+      var fwdPlan = { edge: e, kind: 'forward' };
+      if (colDiff > 1) {
+        var ux1 = uPos.x + NODE_W;
+        var uy1 = uPos.y + NODE_H / 2;
+        var vx2 = vPos.x;
+        var vy2 = vPos.y + NODE_H / 2;
+        var midNodes = [];
+        var collides = false;
+
+        for (var mIdx = 0; mIdx < localNodes.length; mIdx++) {
+          var midNode = localNodes[mIdx];
+          if (midNode.col <= uPos.col || midNode.col >= vPos.col) continue;
+          midNodes.push(midNode);
+          if (!collides && forwardCurveHitsNode(ux1, uy1, vx2, vy2, midNode)) {
+            collides = true;
+          }
+        }
+
+        if (collides && midNodes.length > 0) {
+          var minMidY = Infinity;
+          var maxMidBot = -Infinity;
+          var obsMinX = Infinity;
+          var obsMaxX = -Infinity;
+          for (var q = 0; q < midNodes.length; q++) {
+            var mn = midNodes[q];
+            if (mn.y < minMidY) minMidY = mn.y;
+            if (mn.y + NODE_H > maxMidBot) maxMidBot = mn.y + NODE_H;
+            if (mn.x < obsMinX) obsMinX = mn.x;
+            if (mn.x + NODE_W > obsMaxX) obsMaxX = mn.x + NODE_W;
+          }
+
+          var topBase = minMidY - 24;
+          var botBase = maxMidBot + 24;
+          var topPenalty = (minMidY <= 10 ? topLane : fwdTopLane) * 20;
+          var botPenalty = (maxMidBot >= coreH - 10 ? bottomLane : fwdBottomLane) * 20;
+          var topCost = Math.abs(uy1 - topBase) + Math.abs(vy2 - topBase) + topPenalty;
+          var botCost = Math.abs(uy1 - botBase) + Math.abs(vy2 - botBase) + botPenalty;
+
+          if (topCost <= botCost) {
+            var dTopLane = minMidY <= 10 ? (topLane++) : (fwdTopLane++);
+            var relCorrTop = minMidY - (24 + dTopLane * 16);
+            if (relCorrTop < 0) {
+              topExtra = Math.max(topExtra, -relCorrTop + 10);
+            }
+            fwdPlan.relCorridorY = relCorrTop;
+            fwdPlan.detourLane = dTopLane;
+          } else {
+            var dBotLane = maxMidBot >= coreH - 10 ? (bottomLane++) : (fwdBottomLane++);
+            var relCorrBot = maxMidBot + (24 + dBotLane * 16);
+            if (relCorrBot > coreH) {
+              bottomExtra = Math.max(bottomExtra, relCorrBot - coreH + 10);
+            }
+            fwdPlan.relCorridorY = relCorrBot;
+            fwdPlan.detourLane = dBotLane;
+          }
+          fwdPlan.obsMinX = obsMinX;
+          fwdPlan.obsMaxX = obsMaxX;
+        }
+      }
+
+      edgePlans.push(fwdPlan);
     });
 
     var placedNodes = [];
@@ -642,6 +730,9 @@
     edgePlans.forEach(function (plan) {
       if (plan.kind === 'back-top' || plan.kind === 'back-bottom') {
         plan.arcY = plan.relArcY + topExtra;
+      }
+      if (typeof plan.relCorridorY === 'number') {
+        plan.corridorY = plan.relCorridorY + topExtra;
       }
       plan.compCenterY = topExtra + coreH / 2;
     });
@@ -728,27 +819,31 @@
     var y1 = u.y + NODE_H / 2 + outOffset;
     var x2 = v.x;
     var y2 = v.y + NODE_H / 2 + inOffset;
-    var dx = Math.max(36, Math.min(110, (x2 - x1) * 0.44));
-    var detour = 0;
 
-    if (v.col - u.col > 1 && x2 > x1) {
-      for (var i = 0; i < allCompNodes.length; i++) {
-        var mid = allCompNodes[i];
-        if (mid.col <= u.col || mid.col >= v.col) continue;
-        var midCx = mid.x + NODE_W / 2;
-        var midCy = mid.y + NODE_H / 2;
-        var t = (midCx - x1) / (x2 - x1);
-        var lineY = y1 + t * (y2 - y1);
-        if (Math.abs(lineY - midCy) < NODE_H * 0.72) {
-          detour = midCy <= plan.compCenterY ? -(NODE_H * 0.95) : (NODE_H * 0.95);
-          break;
-        }
+    if (typeof plan.corridorY === 'number' && x2 > x1) {
+      var laneShift = ((plan.detourLane || 0) % 3) * 5;
+      var enterX = Math.max(x1 + 30, plan.obsMinX - 16 - laneShift);
+      var exitX = Math.min(x2 - 30, plan.obsMaxX + 16 + laneShift);
+      if (exitX < enterX) {
+        var midX = (enterX + exitX) / 2;
+        enterX = midX;
+        exitX = midX;
       }
+      var c1 = Math.max(22, Math.min(46, (enterX - x1) * 0.56));
+      var c2 = Math.max(22, Math.min(46, (x2 - exitX) * 0.56));
+      var cy = plan.corridorY;
+      return (
+        'M ' + x1 + ' ' + y1 +
+        ' C ' + (x1 + c1) + ' ' + y1 + ', ' + (enterX - c1) + ' ' + cy + ', ' + enterX + ' ' + cy +
+        ' L ' + exitX + ' ' + cy +
+        ' C ' + (exitX + c2) + ' ' + cy + ', ' + (x2 - c2) + ' ' + y2 + ', ' + x2 + ' ' + y2
+      );
     }
 
+    var dx = Math.max(36, Math.min(110, (x2 - x1) * 0.44));
     return (
       'M ' + x1 + ' ' + y1 +
-      ' C ' + (x1 + dx) + ' ' + (y1 + detour) + ', ' + (x2 - dx) + ' ' + (y2 + detour) + ', ' + x2 + ' ' + y2
+      ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2
     );
   }
 
@@ -846,6 +941,11 @@
 
       cl.edgePlans.forEach(function (p) {
         if (typeof p.arcY === 'number') p.arcY += offY;
+        if (typeof p.corridorY === 'number') p.corridorY += offY;
+        if (typeof p.obsMinX === 'number') {
+          p.obsMinX += offX;
+          p.obsMaxX += offX;
+        }
         if (typeof p.compCenterY === 'number') p.compCenterY += offY;
         p.compNodes = cl.nodes;
       });
@@ -911,9 +1011,11 @@
     outGroups.forEach(function (list) {
       if (list.length <= 1) return;
       list.sort(function (a, b) {
-        return nodeLayoutMap.get(a.edge.to).y - nodeLayoutMap.get(b.edge.to).y;
+        var ay = typeof a.corridorY === 'number' ? a.corridorY : (nodeLayoutMap.get(a.edge.to).y + NODE_H / 2);
+        var by = typeof b.corridorY === 'number' ? b.corridorY : (nodeLayoutMap.get(b.edge.to).y + NODE_H / 2);
+        return ay - by;
       });
-      var step = Math.min(10, 30 / (list.length - 1));
+      var step = Math.min(14, 36 / (list.length - 1));
       list.forEach(function (p, i) {
         outSlotMap.set(p, (i - (list.length - 1) / 2) * step);
       });
@@ -922,9 +1024,11 @@
     inGroups.forEach(function (list) {
       if (list.length <= 1) return;
       list.sort(function (a, b) {
-        return nodeLayoutMap.get(a.edge.from).y - nodeLayoutMap.get(b.edge.from).y;
+        var ay = typeof a.corridorY === 'number' ? a.corridorY : (nodeLayoutMap.get(a.edge.from).y + NODE_H / 2);
+        var by = typeof b.corridorY === 'number' ? b.corridorY : (nodeLayoutMap.get(b.edge.from).y + NODE_H / 2);
+        return ay - by;
       });
-      var step = Math.min(10, 30 / (list.length - 1));
+      var step = Math.min(14, 36 / (list.length - 1));
       list.forEach(function (p, i) {
         inSlotMap.set(p, (i - (list.length - 1) / 2) * step);
       });
@@ -939,16 +1043,67 @@
       };
     });
 
-    zones.forEach(function (z) {
-      z.width = Math.max(maxContentW, 420);
+    var minX = Infinity;
+    var minY = Infinity;
+    var maxX = -Infinity;
+    var maxY = -Infinity;
+
+    allPlacedNodes.forEach(function (n) {
+      if (n.x < minX) minX = n.x;
+      if (n.y < minY) minY = n.y;
+      if (n.x + NODE_W > maxX) maxX = n.x + NODE_W;
+      if (n.y + NODE_H > maxY) maxY = n.y + NODE_H;
     });
 
-    var rawW = maxContentW + CANVAS_PAD * 2;
-    var rawH = maxContentH + CANVAS_PAD * 2;
+    zones.forEach(function (z) {
+      z.width = Math.max(maxContentW, 420);
+      if (0 < minX) minX = 0;
+      if (z.width > maxX) maxX = z.width;
+      if (z.y - 4 < minY) minY = z.y - 4;
+      if (z.y + 20 > maxY) maxY = z.y + 20;
+    });
+
+    allPlans.forEach(function (p) {
+      var u = nodeLayoutMap.get(p.edge.from);
+      var v = nodeLayoutMap.get(p.edge.to);
+      if (!u || !v) return;
+      if (typeof p.corridorY === 'number') {
+        if (p.corridorY - 6 < minY) minY = p.corridorY - 6;
+        if (p.corridorY + 6 > maxY) maxY = p.corridorY + 6;
+      }
+      if (p.kind === 'back-top' && typeof p.arcY === 'number') {
+        var arcT = Math.min(p.arcY, u.y - 24, v.y - 24);
+        if (arcT - 6 < minY) minY = arcT - 6;
+      }
+      if (p.kind === 'back-bottom' && typeof p.arcY === 'number') {
+        var arcB = Math.max(p.arcY, u.y + NODE_H + 24, v.y + NODE_H + 24);
+        if (arcB + 6 > maxY) maxY = arcB + 6;
+      }
+      if (p.kind === 'same-col') {
+        var bulge = Math.max(u.x + NODE_W, v.x + NODE_W) + 34 + (p.lane || 0) * 14;
+        if (bulge + 6 > maxX) maxX = bulge + 6;
+      }
+      if (p.kind === 'self') {
+        if (u.y - 26 < minY) minY = u.y - 26;
+        if (u.x + NODE_W + 28 > maxX) maxX = u.x + NODE_W + 28;
+      }
+    });
+
+    if (!Number.isFinite(minX)) {
+      minX = 0;
+      minY = 0;
+      maxX = maxContentW;
+      maxY = maxContentH;
+    }
+
+    var contentW = Math.max(1, maxX - minX);
+    var contentH = Math.max(1, maxY - minY);
+    var rawW = contentW + CANVAS_PAD * 2;
+    var rawH = contentH + CANVAS_PAD * 2;
     var viewW = Math.max(MIN_VIEW_W, rawW);
     var viewH = Math.max(MIN_VIEW_H, rawH);
-    var viewX = -CANVAS_PAD - (viewW - rawW) / 2;
-    var viewY = -CANVAS_PAD - (viewH - rawH) / 2;
+    var viewX = minX - CANVAS_PAD - (viewW - rawW) / 2;
+    var viewY = minY - CANVAS_PAD - (viewH - rawH) / 2;
 
     return {
       nodes: allPlacedNodes,
@@ -959,6 +1114,96 @@
   }
 
   /* ---------- Camera / ViewBox Control ---------- */
+
+  function isNarrowViewport() {
+    var winW = window.innerWidth || document.documentElement.clientWidth || 1280;
+    return winW <= NARROW_BREAKPOINT;
+  }
+
+  function getSvgViewportSize() {
+    var rect = dom.svg ? dom.svg.getBoundingClientRect() : null;
+    if (rect && rect.width > 20 && rect.height > 20) {
+      return { w: rect.width, h: rect.height };
+    }
+    var winW = window.innerWidth || document.documentElement.clientWidth || 390;
+    var narrow = winW <= NARROW_BREAKPOINT;
+    return {
+      w: Math.max(260, winW - (narrow ? 22 : 410)),
+      h: narrow ? 300 : 420
+    };
+  }
+
+  function getReadableZoom() {
+    if (!state.layout) return 1;
+    var b = state.layout.bounds;
+    var vp = getSvgViewportSize();
+    var baseScale = Math.min(vp.w / b.w, vp.h / b.h);
+    if (!(baseScale > 0)) return 1;
+    var targetScale = MIN_SCREEN_TITLE_PX / NODE_TITLE_SVG_PX;
+    return Math.max(1, Math.min(10, targetScale / baseScale));
+  }
+
+  function findMiddleFocusPoint(layout) {
+    var b = layout.bounds;
+    if (!layout.nodes || layout.nodes.length === 0) {
+      return { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+    }
+
+    var degMap = new Map();
+    for (var i = 0; i < state.edges.length; i++) {
+      var e = state.edges[i];
+      degMap.set(e.from, (degMap.get(e.from) || 0) + 1);
+      degMap.set(e.to, (degMap.get(e.to) || 0) + 1);
+    }
+
+    var connectedNodes = layout.nodes.filter(function (n) {
+      return (degMap.get(n.service.id) || 0) > 0;
+    });
+    var pool = connectedNodes.length > 0 ? connectedNodes : layout.nodes;
+
+    var colBuckets = new Map();
+    for (var j = 0; j < pool.length; j++) {
+      var nd = pool[j];
+      var key = Math.round(nd.x);
+      if (!colBuckets.has(key)) colBuckets.set(key, []);
+      colBuckets.get(key).push(nd);
+    }
+
+    var xKeys = Array.from(colBuckets.keys()).sort(function (a, bVal) { return a - bVal; });
+    var chosenGroup = pool;
+    if (xKeys.length > 0) {
+      var midLow = Math.floor((xKeys.length - 1) / 2);
+      var midHigh = Math.ceil((xKeys.length - 1) / 2);
+      var g0 = colBuckets.get(xKeys[midLow]);
+      if (midHigh === midLow) {
+        chosenGroup = g0;
+      } else {
+        var g1 = colBuckets.get(xKeys[midHigh]);
+        var deg0 = 0;
+        var deg1 = 0;
+        for (var a = 0; a < g0.length; a++) deg0 += (degMap.get(g0[a].service.id) || 0);
+        for (var c = 0; c < g1.length; c++) deg1 += (degMap.get(g1[c].service.id) || 0);
+        chosenGroup = (g1.length > g0.length || (g1.length === g0.length && deg1 > deg0)) ? g1 : g0;
+      }
+    }
+
+    var gMinX = Infinity;
+    var gMaxX = -Infinity;
+    var gMinY = Infinity;
+    var gMaxY = -Infinity;
+    for (var k = 0; k < chosenGroup.length; k++) {
+      var item = chosenGroup[k];
+      if (item.x < gMinX) gMinX = item.x;
+      if (item.x + NODE_W > gMaxX) gMaxX = item.x + NODE_W;
+      if (item.y < gMinY) gMinY = item.y;
+      if (item.y + NODE_H > gMaxY) gMaxY = item.y + NODE_H;
+    }
+
+    return {
+      x: (gMinX + gMaxX) / 2,
+      y: (gMinY + gMaxY) / 2
+    };
+  }
 
   function applyCamera() {
     if (!state.layout) return;
@@ -972,7 +1217,74 @@
     dom.graphViewport.classList.toggle('is-zoomed', z > 1.02 || Math.abs(state.camera.panX) > 2 || Math.abs(state.camera.panY) > 2);
   }
 
+  function applyDefaultCamera() {
+    if (!state.layout || !state.layout.nodes || state.layout.nodes.length === 0 || !isNarrowViewport()) {
+      state.camera.zoom = 1;
+      state.camera.panX = 0;
+      state.camera.panY = 0;
+      applyCamera();
+      return;
+    }
+
+    var b = state.layout.bounds;
+    var focus = findMiddleFocusPoint(state.layout);
+    state.camera.zoom = getReadableZoom();
+    state.camera.panX = focus.x - (b.x + b.w / 2);
+    state.camera.panY = focus.y - (b.y + b.h / 2);
+    applyCamera();
+  }
+
+  function findLayoutNode(serviceId) {
+    if (!state.layout || !serviceId) return null;
+    var list = state.layout.nodes;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].service.id === serviceId) return list[i];
+    }
+    return null;
+  }
+
+  function ensureServiceVisible(serviceId) {
+    var node = findLayoutNode(serviceId);
+    if (!node) return;
+
+    var b = state.layout.bounds;
+    var zoomChanged = false;
+    if (isNarrowViewport()) {
+      var minZoom = getReadableZoom();
+      if (state.camera.zoom < minZoom - 0.02) {
+        state.camera.zoom = minZoom;
+        zoomChanged = true;
+      }
+    }
+
+    var vp = getSvgViewportSize();
+    var z = state.camera.zoom;
+    var vw = b.w / z;
+    var vh = b.h / z;
+    var pxPerUnit = Math.min(vp.w / vw, vp.h / vh);
+    var visW = pxPerUnit > 0 ? (vp.w / pxPerUnit) : vw;
+    var visH = pxPerUnit > 0 ? (vp.h / pxPerUnit) : vh;
+
+    var centerX = b.x + b.w / 2 + state.camera.panX;
+    var centerY = b.y + b.h / 2 + state.camera.panY;
+    var padX = Math.min(20, Math.max(6, (visW - NODE_W) / 2));
+    var padY = Math.min(16, Math.max(6, (visH - NODE_H) / 2));
+
+    var outOfView =
+      (node.x - padX < centerX - visW / 2) ||
+      (node.x + NODE_W + padX > centerX + visW / 2) ||
+      (node.y - padY < centerY - visH / 2) ||
+      (node.y + NODE_H + padY > centerY + visH / 2);
+
+    if (zoomChanged || outOfView) {
+      state.camera.panX = (node.x + NODE_W / 2) - (b.x + b.w / 2);
+      state.camera.panY = (node.y + NODE_H / 2) - (b.y + b.h / 2);
+      applyCamera();
+    }
+  }
+
   function resetCamera() {
+    state.userAdjustedCamera = true;
     state.camera.zoom = 1;
     state.camera.panX = 0;
     state.camera.panY = 0;
@@ -980,7 +1292,9 @@
   }
 
   function stepZoom(factor) {
-    var next = Math.max(0.55, Math.min(2.6, state.camera.zoom * factor));
+    state.userAdjustedCamera = true;
+    var maxZoom = Math.max(4.5, getReadableZoom() * 1.8);
+    var next = Math.max(0.55, Math.min(maxZoom, state.camera.zoom * factor));
     state.camera.zoom = next;
     applyCamera();
   }
@@ -1280,7 +1594,17 @@
     }
     dom.graphNodes.replaceChildren(nodesFrag);
 
-    applyCamera();
+    if (state.needsDefaultCamera) {
+      state.needsDefaultCamera = false;
+      state.userAdjustedCamera = false;
+      state.lastNarrowMode = isNarrowViewport();
+      applyDefaultCamera();
+      if (state.selectedId) {
+        ensureServiceVisible(state.selectedId);
+      }
+    } else {
+      applyCamera();
+    }
     updateGraphFocusClasses();
   }
 
@@ -1560,7 +1884,9 @@
       var tdDesc = makeEl('td', 'col-desc');
       tdDesc.setAttribute('data-label', '描述');
       if (svc.desc) {
-        tdDesc.appendChild(makeEl('span', 'cell-desc', svc.desc));
+        var descSpan = makeEl('span', 'cell-desc', svc.desc);
+        descSpan.title = svc.desc;
+        tdDesc.appendChild(descSpan);
       } else {
         tdDesc.appendChild(makeEl('span', 'cell-empty', '—'));
       }
@@ -1580,7 +1906,9 @@
       var tdPath = makeEl('td', 'col-path');
       tdPath.setAttribute('data-label', '部署路径');
       if (svc.path) {
-        tdPath.appendChild(makeEl('code', 'cell-mono', svc.path));
+        var pathCode = makeEl('code', 'cell-mono', svc.path);
+        pathCode.title = svc.path;
+        tdPath.appendChild(pathCode);
       } else {
         tdPath.appendChild(makeEl('span', 'cell-empty', '—'));
       }
@@ -1590,7 +1918,9 @@
       var tdListen = makeEl('td', 'col-listen');
       tdListen.setAttribute('data-label', '监听接口');
       if (svc.listen) {
-        tdListen.appendChild(makeEl('code', 'cell-mono', svc.listen));
+        var listenCode = makeEl('code', 'cell-mono', svc.listen);
+        listenCode.title = svc.listen;
+        tdListen.appendChild(listenCode);
       } else {
         tdListen.appendChild(makeEl('span', 'cell-empty', '—'));
       }
@@ -1670,6 +2000,10 @@
       state.selectedId = null;
     } else {
       state.selectedId = serviceId;
+    }
+    if (state.selectedId) {
+      state.userAdjustedCamera = true;
+      ensureServiceVisible(state.selectedId);
     }
     updateGraphFocusClasses();
     renderDossier();
@@ -1767,9 +2101,7 @@
 
       state.layout = computeGraphLayout(state.services, state.edges);
       if (structureChanged) {
-        state.camera.zoom = 1;
-        state.camera.panX = 0;
-        state.camera.panY = 0;
+        state.needsDefaultCamera = true;
       }
 
       renderAll();
@@ -1832,7 +2164,23 @@
     });
 
     // SVG Node Click & Keyboard Activation
+    var drag = {
+      active: false,
+      moved: false,
+      suppressNextClick: false,
+      pointerId: null,
+      startX: 0,
+      startY: 0,
+      basePanX: 0,
+      basePanY: 0
+    };
+
     dom.graphNodes.addEventListener('click', function (ev) {
+      if (drag.suppressNextClick) {
+        drag.suppressNextClick = false;
+        ev.stopPropagation();
+        return;
+      }
       var nodeEl = ev.target.closest('.graph-node');
       if (!nodeEl) return;
       ev.stopPropagation();
@@ -1848,21 +2196,11 @@
     });
 
     // SVG Canvas Pan & Background Click-to-Clear
-    var drag = {
-      active: false,
-      moved: false,
-      suppressNextClick: false,
-      pointerId: null,
-      startX: 0,
-      startY: 0,
-      basePanX: 0,
-      basePanY: 0
-    };
-
     dom.svg.addEventListener('pointerdown', function (ev) {
       if (ev.button !== 0 && ev.pointerType === 'mouse') return;
-      if (ev.target.closest('.graph-node')) return;
-      if (ev.pointerType === 'touch' && state.camera.zoom <= 1.02) return;
+      var isPannedOrZoomed = state.camera.zoom > 1.02 || Math.abs(state.camera.panX) > 2 || Math.abs(state.camera.panY) > 2;
+      if (ev.pointerType === 'touch' && !isPannedOrZoomed) return;
+      if (ev.pointerType === 'mouse' && ev.target.closest('.graph-node') && !isPannedOrZoomed) return;
 
       drag.active = true;
       drag.moved = false;
@@ -1871,18 +2209,19 @@
       drag.startY = ev.clientY;
       drag.basePanX = state.camera.panX;
       drag.basePanY = state.camera.panY;
-      if (dom.svg.setPointerCapture) {
-        try { dom.svg.setPointerCapture(ev.pointerId); } catch (_e) { /* noop */ }
-      }
     });
 
     dom.svg.addEventListener('pointermove', function (ev) {
       if (!drag.active || ev.pointerId !== drag.pointerId || !state.layout) return;
       var dx = ev.clientX - drag.startX;
       var dy = ev.clientY - drag.startY;
-      if (!drag.moved && Math.hypot(dx, dy) > 5) {
+      if (!drag.moved && Math.hypot(dx, dy) > 6) {
         drag.moved = true;
+        state.userAdjustedCamera = true;
         dom.graphViewport.classList.add('is-dragging');
+        if (dom.svg.setPointerCapture) {
+          try { dom.svg.setPointerCapture(ev.pointerId); } catch (_e) { /* noop */ }
+        }
       }
       if (!drag.moved) return;
 
@@ -2012,6 +2351,19 @@
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible' && Date.now() - state.lastFetchAt >= REFRESH_MS) {
         fetchMapData(false);
+      }
+    });
+
+    window.addEventListener('resize', function () {
+      if (!state.hasLoaded || !state.layout) return;
+      var narrowNow = isNarrowViewport();
+      if (narrowNow !== state.lastNarrowMode) {
+        state.lastNarrowMode = narrowNow;
+        if (!state.userAdjustedCamera) {
+          applyDefaultCamera();
+        } else if (narrowNow && state.selectedId) {
+          ensureServiceVisible(state.selectedId);
+        }
       }
     });
   }
