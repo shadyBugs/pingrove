@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Pingrove · 家庭服务看板</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-group">
+      <div class="brand" aria-label="Pingrove 家庭服务看板">
+        <svg class="brand-mark" viewBox="0 0 28 28" width="26" height="26" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="25" height="25" rx="6.5" class="brand-frame" />
+          <path d="M14 7.5L8.5 17.5M14 7.5L19.5 17.5M8.5 17.5H19.5" class="brand-link" />
+          <circle cx="14" cy="7.5" r="2.6" class="brand-node-primary" />
+          <circle cx="8.5" cy="17.5" r="2.4" class="brand-node" />
+          <circle cx="19.5" cy="17.5" r="2.4" class="brand-node" />
+          <path d="M14 17.5V22" class="brand-stem" />
+        </svg>
+        <div class="brand-title-wrap">
+          <span class="brand-name">Pingrove</span>
+          <span class="brand-sub">家庭服务拓扑看板</span>
+        </div>
+      </div>
+      <span id="demo-badge" class="demo-badge" role="status" hidden>DEMO 演示数据</span>
+    </div>
+
+    <div class="topbar-right">
+      <div class="summary-strip" aria-label="服务状态概览">
+        <span class="metric-chip">
+          <span class="metric-label">服务</span>
+          <strong id="metric-total" class="metric-val">--</strong>
+        </span>
+        <span class="metric-chip metric-up">
+          <span class="status-dot dot-up" aria-hidden="true"></span>
+          <span class="metric-label">正常</span>
+          <strong id="metric-up" class="metric-val">--</strong>
+        </span>
+        <span class="metric-chip metric-down">
+          <span class="status-dot dot-down" aria-hidden="true"></span>
+          <span class="metric-label">异常</span>
+          <strong id="metric-down" class="metric-val">--</strong>
+        </span>
+        <span class="metric-chip metric-unknown">
+          <span class="status-dot dot-unknown" aria-hidden="true"></span>
+          <span class="metric-label">未知</span>
+          <strong id="metric-unknown" class="metric-val">--</strong>
+        </span>
+      </div>
+
+      <div class="sync-controls">
+        <span id="sync-status" class="sync-meta" aria-live="polite">正在连接…</span>
+        <button type="button" id="btn-refresh" class="btn btn-primary" aria-label="手动刷新拓扑与状态">
+          <svg class="icon-svg" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.45-3.72M13.5 2.5v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span id="refresh-text">刷新</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div id="demo-banner" class="banner banner-demo" role="status" hidden>
+    <div class="banner-content">
+      <strong class="banner-tag">演示模式 (demo=true)</strong>
+      <span>当前接口返回的是演示拓扑数据，仅供界面与关系预览，不代表真实家庭服务的在线状态。</span>
+    </div>
+  </div>
+
+  <div id="error-banner" class="banner banner-error" role="alert" hidden>
+    <div class="banner-content">
+      <strong class="banner-tag">数据同步异常</strong>
+      <span id="error-message">无法获取 /api/v1/map 数据。</span>
+    </div>
+    <button type="button" id="btn-retry" class="btn btn-sm btn-danger-ghost">立即重试</button>
+  </div>
+
+  <main class="workspace">
+    <section class="stage-grid" aria-label="服务有向关系与档案">
+      <div class="panel graph-panel">
+        <div class="panel-header graph-header">
+          <div class="panel-title-group">
+            <h1 class="panel-title">服务有向拓扑</h1>
+            <span id="graph-meta" class="panel-meta">0 节点 · 0 连线</span>
+          </div>
+
+          <div class="graph-toolbar">
+            <div class="legend" aria-label="连线来源图例">
+              <span class="legend-item" title="配置声明的服务依赖 (declared)">
+                <svg viewBox="0 0 30 10" width="28" height="10" aria-hidden="true">
+                  <line x1="1" y1="5" x2="21" y2="5" class="legend-line-declared" />
+                  <polygon points="21,2 28,5 21,8" class="legend-arrow-declared" />
+                </svg>
+                <span>声明</span>
+              </span>
+              <span class="legend-item" title="运行期探测或上报的实际连线 (reported)">
+                <svg viewBox="0 0 30 10" width="28" height="10" aria-hidden="true">
+                  <line x1="1" y1="5" x2="21" y2="5" class="legend-line-reported" />
+                  <polygon points="21,2 28,5 21,8" class="legend-arrow-reported" />
+                </svg>
+                <span>上报</span>
+              </span>
+              <span class="legend-item" title="声明与实际运行上报均已确认 (both)">
+                <svg viewBox="0 0 30 10" width="28" height="10" aria-hidden="true">
+                  <line x1="1" y1="5" x2="20" y2="5" class="legend-line-both" />
+                  <polygon points="20,1.6 28,5 20,8.4" class="legend-arrow-both" />
+                </svg>
+                <span>声明+上报</span>
+              </span>
+            </div>
+
+            <div class="zoom-controls" role="group" aria-label="画布视图控制">
+              <button type="button" id="btn-clear-focus" class="btn btn-sm btn-accent-ghost" hidden>退出聚焦</button>
+              <button type="button" id="btn-zoom-out" class="btn btn-icon" aria-label="缩小视图" title="缩小">−</button>
+              <button type="button" id="btn-zoom-reset" class="btn btn-sm btn-ghost" title="自适应画布">适应</button>
+              <button type="button" id="btn-zoom-in" class="btn btn-icon" aria-label="放大视图" title="放大">+</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="graph-viewport" class="graph-viewport">
+          <svg id="topology-svg" class="topology-svg" role="region" aria-label="服务依赖有向图">
+            <defs>
+              <marker id="arrow-declared" markerWidth="10" markerHeight="10" refX="8.8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+                <polygon points="1.5,1.8 8.8,5 1.5,8.2" class="marker-declared" />
+              </marker>
+              <marker id="arrow-reported" markerWidth="10" markerHeight="10" refX="8.8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+                <polygon points="1.2,1.8 8.8,5 1.2,8.2" class="marker-reported" />
+              </marker>
+              <marker id="arrow-both" markerWidth="11" markerHeight="11" refX="9.4" refY="5.5" orient="auto" markerUnits="userSpaceOnUse">
+                <polygon points="1.2,1.6 9.4,5.5 1.2,9.4" class="marker-both" />
+              </marker>
+            </defs>
+            <g id="graph-zones"></g>
+            <g id="graph-edges"></g>
+            <g id="graph-nodes"></g>
+          </svg>
+
+          <div id="graph-overlay" class="graph-overlay">
+            <p id="graph-overlay-title" class="overlay-title">正在读取服务拓扑…</p>
+            <p id="graph-overlay-desc" class="overlay-desc">请求接口 GET /api/v1/map</p>
+          </div>
+
+          <div class="graph-hint" aria-hidden="true">点击节点聚焦上下游 · 拖拽平移画布 · Esc 取消选中</div>
+        </div>
+      </div>
+
+      <aside class="panel dossier-panel" aria-label="服务完整档案与上下游">
+        <div class="panel-header">
+          <div class="panel-title-group">
+            <h2 id="dossier-heading" class="panel-title">服务档案</h2>
+          </div>
+          <button type="button" id="btn-dossier-close" class="btn btn-sm btn-ghost" hidden>查看全局</button>
+        </div>
+        <div id="dossier-content" class="dossier-content"></div>
+      </aside>
+    </section>
+
+    <section class="panel inventory-panel" aria-label="可搜索服务清单">
+      <div class="panel-header inventory-header">
+        <div class="panel-title-group">
+          <h2 class="panel-title">服务清单</h2>
+          <span id="inventory-count" class="panel-meta">0 项</span>
+        </div>
+
+        <div class="filter-bar">
+          <div class="search-wrap">
+            <svg class="search-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5" />
+              <line x1="10.6" y1="10.6" x2="14" y2="14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+            <input
+              type="search"
+              id="search-input"
+              class="search-input"
+              placeholder="搜索名称、描述、平台、路径、监听接口…"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="搜索服务清单"
+            >
+            <button type="button" id="btn-clear-search" class="search-clear" aria-label="清空搜索关键词" hidden>×</button>
+          </div>
+
+          <div id="status-filter-group" class="segmented-group" role="group" aria-label="按运行状态筛选">
+            <button type="button" class="seg-btn is-active" data-status="all" aria-pressed="true">全部状态</button>
+            <button type="button" class="seg-btn" data-status="up" aria-pressed="false">正常</button>
+            <button type="button" class="seg-btn" data-status="down" aria-pressed="false">异常</button>
+            <button type="button" class="seg-btn" data-status="unknown" aria-pressed="false">未知</button>
+          </div>
+
+          <div id="provider-filter-group" class="segmented-group" role="group" aria-label="按部署平台筛选">
+            <button type="button" class="seg-btn is-active" data-provider="all" aria-pressed="true">全部平台</button>
+            <button type="button" class="seg-btn" data-provider="native" aria-pressed="false">本机</button>
+            <button type="button" class="seg-btn" data-provider="docker" aria-pressed="false">Docker</button>
+            <button type="button" class="seg-btn" data-provider="aliyun-rds" aria-pressed="false">阿里云 RDS</button>
+            <button type="button" class="seg-btn" data-provider="aliyun-redis" aria-pressed="false">阿里云 Redis</button>
+            <button type="button" class="seg-btn" data-provider="external" aria-pressed="false">外部</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="table-container">
+        <table class="service-table">
+          <thead>
+            <tr>
+              <th scope="col">服务名称</th>
+              <th scope="col">描述</th>
+              <th scope="col">部署平台</th>
+              <th scope="col">部署路径</th>
+              <th scope="col">监听接口</th>
+              <th scope="col">状态</th>
+              <th scope="col">最近心跳 / 探活</th>
+            </tr>
+          </thead>
+          <tbody id="service-tbody"></tbody>
+        </table>
+        <div id="inventory-empty" class="inventory-empty" hidden></div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

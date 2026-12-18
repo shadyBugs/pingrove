@@ -1,0 +1,25 @@
+# Local settings and generated state
+.env
+.env.*
+*.local.json
+/config.json
+/services.json
+/.local/
+/data/
+/tmp/
+/bin/
+/pingrove
+*.db
+*.db-*
+*.sqlite*
+*.log
+*.pem
+*.key
+.DS_Store
+.idea/
+.vscode/
+node_modules/
+__pycache__/
+.venv/
+*.test
+coverage.out

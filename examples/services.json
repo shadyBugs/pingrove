@@ -1,0 +1,29 @@
+[
+  {
+    "id": "photos",
+    "name": "Photos",
+    "desc": "Photo library API",
+    "provider": "native",
+    "listen": "127.0.0.1:7080",
+    "path": "/opt/photos",
+    "check": "heartbeat",
+    "calls": ["db"]
+  },
+  {
+    "id": "cache",
+    "name": "Redis",
+    "desc": "Docker cache",
+    "provider": "docker",
+    "path": "/srv/cache",
+    "listen": "127.0.0.1:6379",
+    "check": "tcp",
+    "target": "127.0.0.1:6379"
+  },
+  {
+    "id": "db",
+    "name": "PostgreSQL",
+    "provider": "aliyun-rds",
+    "listen": "db.example.invalid:5432",
+    "check": "manual"
+  }
+]
